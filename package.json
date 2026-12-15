@@ -1,0 +1,64 @@
+{
+  "name": "dsh-closed-workspaces",
+  "version": "0.1.0",
+  "description": "Close a workspace from its right-click menu and restore it later from the sidebar footer or Settings. Display-layer only: nothing on disk is touched.",
+  "type": "module",
+  "main": "index.js",
+  "license": "MIT",
+  "author": "Kaiii-create",
+  "homepage": "https://github.com/Kaiii-create/dsh-closed-workspaces#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Kaiii-create/dsh-closed-workspaces.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Kaiii-create/dsh-closed-workspaces/issues"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "workspace",
+    "sidebar",
+    "ui"
+  ],
+  "engines": {
+    "dsh": "^0.3.0-rc.1"
+  },
+  "exports": {
+    ".": {
+      "default": "./index.js"
+    },
+    "./client": "./client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "slots",
+        "workspaces",
+        "locale",
+        "contextMenus",
+        "layout"
+      ]
+    }
+  },
+  "icon": "./icon.svg"
+}

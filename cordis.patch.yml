@@ -1,0 +1,8 @@
+# dsh-closed-workspaces bundle patch.
+#
+# One insert, nothing disabled: the feature is a client-side overlay on the
+# `workspaces` service, so the host half stays empty and the sidebar keeps its
+# official implementation.
+- insert:
+    - id: dsh-closed-workspaces
+      name: 'dsh-closed-workspaces'

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Closed workspaces",
+    "description": "Close a workspace from its right-click menu; it leaves the sidebar and can be restored from the sidebar footer or Settings. Folders, sessions and history are never deleted.",
+    "detail": "docs/DETAIL.md"
+  }
+}
