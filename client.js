@@ -7,9 +7,17 @@
 //
 // The sidebar groups Sessions by *visible* Workspace, so removing a Workspace
 // from `items` alone would turn its Sessions into stray rows under "Ungrouped".
-// We therefore hand the sidebar a snapshot whose `archivedSessionIds` also
-// covers the Sessions of closed Workspaces; the sidebar already excludes
-// archived Sessions everywhere, so the group disappears cleanly.
+// We therefore also hand the Session list a snapshot without those Sessions:
+// `groupByWorkspace()` builds its stray set from `sessions.list.ids`, so an id
+// that is absent there can never surface as an "Ungrouped" row.
+//
+// We deliberately do NOT touch `archivedSessionIds`. That set is durable Host
+// state, and other plugins read it as "these Sessions are really archived" —
+// `@michengai/dsh-archive-manager` groups every id in it by looking the owner
+// up in `items`. A phantom id whose Workspace we hid would find no owner and
+// land in its own "Ungrouped" bucket, with an Unarchive button that does
+// nothing because the Host never archived it. Hiding through `sessions.list`
+// keeps that set honest.
 //
 // `getSnapshot()` must stay referentially stable — React runs
 // useSyncExternalStore on it — so the filtered view is memoized on
@@ -108,6 +116,13 @@ window.__ModuleLoader__.load({
 			read: null,
 			readSubscribe: null,
 			modelListeners: new Set(),
+			sessionsModel: null,
+			sessionsRead: null,
+			sessionsReadSubscribe: null,
+			sessionsListeners: new Set(),
+			sessionsViewRaw: null,
+			sessionsViewVersion: -1,
+			sessionsViewCache: null,
 			ownListeners: new Set(),
 			viewRaw: null,
 			viewVersion: -1,
@@ -218,22 +233,12 @@ window.__ModuleLoader__.load({
 			const items = raw.items.filter((row) => !hidden.has(row.workspaceId));
 			const extra = sessionsOfClosed(raw);
 
-			let archivedSessionIds = raw.archivedSessionIds ?? EMPTY;
-			if (extra.size > 0) {
-				const known = new Set(archivedSessionIds);
-				const merged = archivedSessionIds.slice();
-				for (const id of extra) {
-					if (!known.has(id)) {
-						known.add(id);
-						merged.push(id);
-					}
-				}
-				archivedSessionIds = merged;
-			}
-
-			const pinnedSessionIds = extra.size === 0
-				? raw.pinnedSessionIds ?? EMPTY
-				: (raw.pinnedSessionIds ?? EMPTY).filter((id) => !extra.has(id));
+			// `archivedSessionIds` and `pinnedSessionIds` stay exactly as the Host
+			// reports them: they are durable state that other plugins read as fact.
+			// The Sessions of closed Workspaces are hidden in the Session list
+			// instead — see `getSessionsViewSnapshot()`.
+			const archivedSessionIds = raw.archivedSessionIds ?? EMPTY;
+			const pinnedSessionIds = raw.pinnedSessionIds ?? EMPTY;
 
 			state.viewRaw = raw;
 			state.viewVersion = state.version;
@@ -241,15 +246,63 @@ window.__ModuleLoader__.load({
 			return state.viewCache;
 		}
 
+		/**
+		 * The Session list with the Sessions of closed Workspaces removed.
+		 *
+		 * `groupByWorkspace()` derives its stray set from `list.ids`, so dropping
+		 * an id here is what actually keeps it out of "Ungrouped" — and unlike a
+		 * phantom `archivedSessionIds` entry it stays invisible to every other
+		 * plugin that groups Sessions by their owning Workspace.
+		 */
+		function getSessionsViewSnapshot() {
+			const raw = sessionsRawSnapshot();
+			if (raw === null) return null;
+			if (state.closed.length === 0) return raw;
+			if (state.sessionsViewRaw === raw && state.sessionsViewVersion === state.version) {
+				return state.sessionsViewCache;
+			}
+
+			const hidden = sessionsOfClosed(rawSnapshot());
+			if (hidden.size === 0) {
+				state.sessionsViewRaw = raw;
+				state.sessionsViewVersion = state.version;
+				state.sessionsViewCache = raw;
+				return raw;
+			}
+
+			const ids = (raw.ids ?? EMPTY).filter((id) => !hidden.has(id));
+			let byId = raw.byId ?? {};
+			if (typeof byId === 'object' && byId !== null) {
+				const next = {};
+				for (const [id, row] of Object.entries(byId)) {
+					if (!hidden.has(id)) next[id] = row;
+				}
+				byId = next;
+			}
+
+			state.sessionsViewRaw = raw;
+			state.sessionsViewVersion = state.version;
+			state.sessionsViewCache = { ...raw, ids, byId };
+			return state.sessionsViewCache;
+		}
+
+		function sessionsRawSnapshot() {
+			return state.sessionsRead === null ? null : state.sessionsRead();
+		}
+
 		function bump() {
 			state.version += 1;
 			state.listCache = state.closed.slice();
 			state.viewCache = null;
+			state.sessionsViewCache = null;
 			for (const listener of [...state.ownListeners]) {
 				try { listener(); } catch (error) { console.error('[closed-workspaces] listener failed', error); }
 			}
 			for (const listener of [...state.modelListeners]) {
 				try { listener(); } catch (error) { console.error('[closed-workspaces] model listener failed', error); }
+			}
+			for (const listener of [...state.sessionsListeners]) {
+				try { listener(); } catch (error) { console.error('[closed-workspaces] sessions listener failed', error); }
 			}
 		}
 
@@ -353,7 +406,11 @@ window.__ModuleLoader__.load({
 		 */
 		function mainViewSessionId() {
 			try {
-				const snapshot = state.ctx?.get?.('sessions')?.list?.getSnapshot?.();
+				// Read through the untouched reader: our own wrapper already removed
+				// the Sessions of closed Workspaces, and this caller needs all of them.
+				const snapshot = state.sessionsRead === null
+					? undefined
+					: state.sessionsRead();
 				const rows = snapshot?.byId;
 				if (rows === null || typeof rows !== 'object') return undefined;
 				for (const row of Object.values(rows)) {
@@ -426,6 +483,71 @@ window.__ModuleLoader__.load({
 				state.viewCache = null;
 				state.viewRaw = null;
 				state.viewVersion = -1;
+			};
+		}
+
+		/**
+		 * Wrap `sessions.list` the same way, so the Sessions of closed Workspaces
+		 * disappear from the list the sidebar builds its groups from.
+		 */
+		function installSessionsModel(model) {
+			if (model === null || model === undefined) return null;
+			const originalGetSnapshot = model.getSnapshot;
+			const originalSubscribe = model.subscribe;
+			if (typeof originalGetSnapshot !== 'function' || typeof originalSubscribe !== 'function') {
+				console.warn('[closed-workspaces] sessions.list 缺少 getSnapshot/subscribe，跳过适配');
+				return null;
+			}
+
+			state.sessionsRead = () => originalGetSnapshot.call(model);
+			state.sessionsReadSubscribe = (listener) => originalSubscribe.call(model, listener);
+			state.sessionsModel = model;
+
+			const wrappedGetSnapshot = function () { return getSessionsViewSnapshot(); };
+			const wrappedSubscribe = function (listener) {
+				const off = originalSubscribe.call(model, listener);
+				state.sessionsListeners.add(listener);
+				return () => {
+					state.sessionsListeners.delete(listener);
+					if (typeof off === 'function') off();
+				};
+			};
+
+			const ownGetSnapshot = Object.getOwnPropertyDescriptor(model, 'getSnapshot');
+			const ownSubscribe = Object.getOwnPropertyDescriptor(model, 'subscribe');
+
+			try {
+				model.getSnapshot = wrappedGetSnapshot;
+				model.subscribe = wrappedSubscribe;
+			} catch (error) {
+				console.warn('[closed-workspaces] 包装 sessions.list 失败：', error);
+				return null;
+			}
+			if (model.getSnapshot !== wrappedGetSnapshot || model.subscribe !== wrappedSubscribe) {
+				console.warn('[closed-workspaces] sessions.list 属性只读，侧边栏收起功能未启用');
+				return null;
+			}
+
+			return function dispose() {
+				try {
+					if (model.getSnapshot === wrappedGetSnapshot) {
+						if (ownGetSnapshot !== undefined) Object.defineProperty(model, 'getSnapshot', ownGetSnapshot);
+						else delete model.getSnapshot;
+					}
+					if (model.subscribe === wrappedSubscribe) {
+						if (ownSubscribe !== undefined) Object.defineProperty(model, 'subscribe', ownSubscribe);
+						else delete model.subscribe;
+					}
+				} catch (error) {
+					console.warn('[closed-workspaces] 还原 sessions.list 失败：', error);
+				}
+				state.sessionsListeners.clear();
+				state.sessionsModel = null;
+				state.sessionsRead = null;
+				state.sessionsReadSubscribe = null;
+				state.sessionsViewCache = null;
+				state.sessionsViewRaw = null;
+				state.sessionsViewVersion = -1;
 			};
 		}
 
@@ -1022,6 +1144,16 @@ window.__ModuleLoader__.load({
 			} else {
 				const disposeModel = installModel(model);
 				if (disposeModel !== null) disposers.push(disposeModel);
+			}
+
+			// The Session list is what actually keeps a closed Workspace's rows out
+			// of "Ungrouped": `groupByWorkspace()` builds its stray set from it.
+			const sessionsModel = ctx.get('sessions')?.list;
+			if (sessionsModel === null || sessionsModel === undefined) {
+				console.warn('[closed-workspaces] 未找到 sessions.list，关闭的工作区可能仍会出现在「未分组」');
+			} else {
+				const disposeSessions = installSessionsModel(sessionsModel);
+				if (disposeSessions !== null) disposers.push(disposeSessions);
 			}
 
 			disposers.push(ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'closed-workspaces: dictionaries'));

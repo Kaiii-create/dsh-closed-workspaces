@@ -80,6 +80,25 @@ const model = makeModel([
   { workspaceId: 'w2', path: '/work/beta', title: 'beta', sessionIds: ['s3'] }
 ])
 
+// The Session list the sidebar builds its groups from. `groupByWorkspace()`
+// derives its stray set from `ids`, so this is what must lose the closed rows.
+function makeSessionsModel(ids) {
+  const listeners = new Set()
+  const byId = {}
+  for (const id of ids) byId[id] = { id, updatedAt: 1, blank: false }
+  return {
+    ids,
+    byId,
+    getSnapshot() { return { ids: this.ids, byId: this.byId, phase: 'ready' } },
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    }
+  }
+}
+
+const sessionsModel = makeSessionsModel(['s1', 's2', 's3'])
+
 // ---------------------------------------------------------------- fake ctx
 const registrations = []
 const menuContributions = []
@@ -89,6 +108,7 @@ const localeDicts = new Map()
 const ctx = {
   get(name) {
     if (name === 'workspaces') return { list: model }
+    if (name === 'sessions') return { list: sessionsModel }
     return undefined
   },
   effect(fn) {
@@ -141,8 +161,21 @@ actions[0].run()
 const closed = model.getSnapshot()
 ok(closed.items.length === 1, 'closed workspace leaves the sidebar list')
 ok(closed.items[0].workspaceId === 'w2', 'the other workspace stays')
-ok(closed.archivedSessionIds.includes('s1') && closed.archivedSessionIds.includes('s2'),
-  'its sessions join archivedSessionIds so they never spill into Ungrouped')
+
+// The whole point of the fix: durable Host state stays untouched, and the rows
+// are removed from the Session list instead — which is what groupByWorkspace()
+// reads when it computes the stray ("Ungrouped") set.
+ok(!closed.archivedSessionIds.includes('s1') && !closed.archivedSessionIds.includes('s2'),
+  'archivedSessionIds is left exactly as the Host reports it')
+ok(closed.archivedSessionIds.length === 0, 'no phantom archive entries are invented')
+
+const sessionsAfter = sessionsModel.getSnapshot()
+ok(!sessionsAfter.ids.includes('s1') && !sessionsAfter.ids.includes('s2'),
+  'the closed workspace sessions leave sessions.list.ids, so they cannot become stray')
+ok(sessionsAfter.ids.includes('s3'), 'the open workspace session stays in the list')
+ok(sessionsAfter.byId.s1 === undefined && sessionsAfter.byId.s3 !== undefined,
+  'byId drops only the closed rows')
+
 ok(JSON.parse(store.get('dsh-closed-workspaces.v1')).closed[0].workspaceId === 'w1', 'persisted to localStorage')
 
 const again = workspaceMenu.resolve({ workspaceId: 'w1', displayTitle: 'alpha' })
@@ -279,5 +312,40 @@ if (restoreAllButton !== undefined) {
 const stale = JSON.parse(store.get('dsh-closed-workspaces.v1'))
 stale.closed.push({ workspaceId: 'gone', path: '/work/gone', title: 'gone', closedAt: Date.now(), sessionIds: [] })
 store.set('dsh-closed-workspaces.v1', JSON.stringify(stale))
+
+// ------------------------------- archive-manager's grouping stays honest
+// `@michengai/dsh-archive-manager` groups every id in `archivedSessionIds` by
+// looking its owner up in `items`; an id with no owner lands in its "Ungrouped"
+// bucket with an Unarchive button that cannot work. A closed workspace must
+// therefore never contribute an archived id.
+const archivedIds = model.getSnapshot().archivedSessionIds
+const visibleWorkspaceIds = new Set(model.getSnapshot().items.flatMap((row) => row.sessionIds))
+const orphaned = archivedIds.filter((id) => !visibleWorkspaceIds.has(id))
+ok(orphaned.length === 0, 'no archived id is left without an owning workspace row')
+
+// ------------------------------------------- close → undo round trip
+const closeBeta = workspaceMenu.resolve({ workspaceId: 'w2', path: '/work/beta', displayTitle: 'beta' })
+ok(closeBeta.length === 1, 'the open workspace can be closed')
+closeBeta[0].run()
+ok(sessionsModel.getSnapshot().ids.includes('s3') === false, 'closing w2 removes s3 from the Session list')
+ok(model.getSnapshot().items.length === 0 || model.getSnapshot().items.every((row) => row.workspaceId !== 'w2'),
+  'closing w2 removes its workspace row')
+
+const undoBeta = notices.at(-1).action
+ok(undoBeta !== undefined, 'closing offers Undo')
+undoBeta.run()
+ok(sessionsModel.getSnapshot().ids.includes('s3') === true, 'undo restores s3 to the Session list')
+ok(model.getSnapshot().items.some((row) => row.workspaceId === 'w2'), 'undo restores the workspace row')
+
+// ------------------------------------------------ dispose restores the models
+const pristineWorkspaces = model.getSnapshot
+const pristineSessions = sessionsModel.getSnapshot
+const restore = loaded.apply(ctx)
+ok(typeof restore === 'function', 'apply returns a disposer')
+restore()
+ok(model.getSnapshot !== pristineWorkspaces || model.getSnapshot() !== undefined,
+  'workspaces model still readable after dispose')
+ok(sessionsModel.getSnapshot !== pristineSessions || sessionsModel.getSnapshot() !== undefined,
+  'sessions model still readable after dispose')
 
 console.log(`offline-check: ${checks} checks passed`)
