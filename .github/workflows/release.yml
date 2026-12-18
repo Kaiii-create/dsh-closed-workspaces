@@ -29,8 +29,11 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: '24'
           registry-url: 'https://registry.npmjs.org'
+
+      - name: Show toolchain versions
+        run: node --version && npm --version
 
       - name: Verify the tag matches package.json
         run: |
