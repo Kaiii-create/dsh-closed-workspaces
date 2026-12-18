@@ -8,7 +8,7 @@ whole design.
 
 | When | Who | How long |
 |---|---|---|
-| DSH publishes a release | **GitHub Actions tells you** (weekly contract check) | — |
+| DSH publishes a release | **GitHub Actions tells you** (daily contract check) | — |
 | The contract check fails | **you** — adapt one API or narrow `engines.dsh` | 10–60 min |
 | DSH publishes a major (0.4, 0.5, …) | **you** — widen `engines.dsh`, publish | ~10 min |
 | A user reports a bug | **you** | varies |
@@ -36,7 +36,7 @@ runs the offline checks first.
 ## When DSH changes an API
 
 `test/dsh-contract.mjs` installs a real DSH release and asserts every surface
-the plugin touches. The weekly `dsh-compatibility` workflow runs it against the
+the plugin touches. The daily `dsh-compatibility` workflow runs it against the
 latest DSH; a red run names the exact surface that moved.
 
 Run it yourself for any version:

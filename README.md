@@ -31,7 +31,7 @@ In the app: **Plugins → Add plugin**, enter `dsh-closed-workspaces`.
 ## Compatibility
 
 - DSH `>=0.2.2-0 <0.4.0-0`, segmented by minor (`>=0.2.2-0 <0.2.3-0 || >=0.2.3-0 <0.3.0-0 || >=0.3.0-0 <0.4.0-0`). The segmentation is deliberate: a semver range only matches prereleases of the same `major.minor.patch` as one of its comparators, so a plain `>=0.2.2-rc.1 <0.4.0` would reject every 0.2.3 and 0.3.0 prerelease.
-- Verified on DSH 0.2.2-rc.5 and 0.3.0-rc.2: the plugin row composes, the Web server starts, the entry appears in the boot graph, and its client bundle is served.
+- Verified on DSH 0.2.2-rc.5, 0.3.0-rc.2 and 0.3.0-rc.4: the plugin row composes, the Web server starts, the entry appears in the boot graph, and its client bundle is served.
 - Web and Desktop (both use the same web client).
 - No dependencies, no build step, no install scripts.
 
@@ -60,10 +60,10 @@ The offline check stubs the module loader, React and a Cordis context, runs the 
 
 ```sh
 node test/dsh-contract.mjs              # latest DSH on npm
-node test/dsh-contract.mjs 0.3.0-rc.2   # one exact version
+node test/dsh-contract.mjs 0.3.0-rc.4   # one exact version
 ```
 
-CI runs both on every push, plus the contract check weekly against the latest DSH release. Releases are published by pushing a `v*` tag. See [MAINTENANCE.md](MAINTENANCE.md) for what to do when the contract check fails.
+CI runs both on every push, plus the contract check daily against the latest DSH release. Releases are published by pushing a `v*` tag. See [MAINTENANCE.md](MAINTENANCE.md) for what to do when the contract check fails.
 
 ## License
 
@@ -100,7 +100,7 @@ dsh plugin --profile <profile> add dsh-closed-workspaces
 ### 兼容性
 
 - DSH `>=0.2.2-0 <0.4.0-0`，按小版本分段声明。分段是必要的：semver 只匹配与某个比较器相同 `major.minor.patch` 的预发布版本，写成 `>=0.2.2-rc.1 <0.4.0` 会拒绝所有 0.2.3 和 0.3.0 的预发布。
-- 已在 DSH 0.2.2-rc.5 和 0.3.0-rc.2 上验证：插件行编入配置树、Web 服务启动、启动图包含该条目、客户端 bundle 可正常下载。
+- 已在 DSH 0.2.2-rc.5、0.3.0-rc.2 和 0.3.0-rc.4 上验证：插件行编入配置树、Web 服务启动、启动图包含该条目、客户端 bundle 可正常下载。
 - Web 与桌面端（共用同一个 Web 客户端）。
 - 零依赖、零构建、无安装期脚本。
 
@@ -128,4 +128,4 @@ node test/dsh-contract.mjs    # 用真实 DSH 包检查依赖的 API
 
 契约测试是另一类检查：它安装真实的 `@deepseek-ai/dsh` 包，断言插件依赖的每个 DSH 接口仍然存在——这是在用户之前发现 DSH 变更的手段。
 
-CI 在每次 push 时跑这两类测试，并每周对最新 DSH 发布跑一次契约检查。发布方式：推送 `v*` 标签。契约检查失败时该怎么做，见 [MAINTENANCE.md](MAINTENANCE.md)。
+CI 在每次 push 时跑这两类测试，并每天对最新 DSH 发布跑一次契约检查。发布方式：推送 `v*` 标签。契约检查失败时该怎么做，见 [MAINTENANCE.md](MAINTENANCE.md)。
