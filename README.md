@@ -30,14 +30,15 @@ In the app: **Plugins → Add plugin**, enter `dsh-closed-workspaces`.
 
 ## Compatibility
 
-- DSH `^0.3.0-rc.1` (declared as `engines.dsh`).
+- DSH `>=0.2.2-0 <0.4.0-0`, segmented by minor (`>=0.2.2-0 <0.2.3-0 || >=0.2.3-0 <0.3.0-0 || >=0.3.0-0 <0.4.0-0`). The segmentation is deliberate: a semver range only matches prereleases of the same `major.minor.patch` as one of its comparators, so a plain `>=0.2.2-rc.1 <0.4.0` would reject every 0.2.3 and 0.3.0 prerelease.
+- Verified on DSH 0.2.2-rc.5 and 0.3.0-rc.2: the plugin row composes, the Web server starts, the entry appears in the boot graph, and its client bundle is served.
 - Web and Desktop (both use the same web client).
 - No dependencies, no build step, no install scripts.
 
 ## Limitations
 
 - The closed list is per browser origin. Another browser, or a cleared site-data store, sees the workspaces as open again — the sessions were never touched, so nothing is lost.
-- While a workspace is closed, its sessions are treated as archived for the sidebar only. The built-in "Archived only" filter may list them, but Unarchive there does not affect this plugin's closed list; use **Closed workspaces → Restore** instead.
+- While a workspace is closed, its sessions are removed from the sidebar's session list only. The built-in "Archived only" filter is unaffected, and the Archive page still shows them as open; that is the trade-off that keeps close/restore instant and reversible.
 - Do not run this alongside `dsh-workspace-hide`: both wrap the same `workspaces` snapshot and would filter it twice.
 
 ## Uninstalling
@@ -50,10 +51,19 @@ The browser half is a hand-written `__ModuleLoader__` factory in `client.js`; th
 
 ```sh
 node --check client.js
-node test/offline-check.mjs   # 42 assertions against a stubbed shell
+node test/offline-check.mjs   # 56 assertions against a stubbed shell
 ```
 
 The offline check stubs the module loader, React and a Cordis context, runs the real `apply()`, and exercises close/restore, the Settings switch, and the undo paths.
+
+`test/dsh-contract.mjs` is a different kind of check: it installs a real `@deepseek-ai/dsh` release and asserts that every DSH surface the plugin touches still exists. That is what catches a DSH change before a user does.
+
+```sh
+node test/dsh-contract.mjs              # latest DSH on npm
+node test/dsh-contract.mjs 0.3.0-rc.2   # one exact version
+```
+
+CI runs both on every push, plus the contract check weekly against the latest DSH release. Releases are published by pushing a `v*` tag. See [MAINTENANCE.md](MAINTENANCE.md) for what to do when the contract check fails.
 
 ## License
 
@@ -89,16 +99,33 @@ dsh plugin --profile <profile> add dsh-closed-workspaces
 
 ### 兼容性
 
-- DSH `^0.3.0-rc.1`（`engines.dsh` 已声明）。
+- DSH `>=0.2.2-0 <0.4.0-0`，按小版本分段声明。分段是必要的：semver 只匹配与某个比较器相同 `major.minor.patch` 的预发布版本，写成 `>=0.2.2-rc.1 <0.4.0` 会拒绝所有 0.2.3 和 0.3.0 的预发布。
+- 已在 DSH 0.2.2-rc.5 和 0.3.0-rc.2 上验证：插件行编入配置树、Web 服务启动、启动图包含该条目、客户端 bundle 可正常下载。
 - Web 与桌面端（共用同一个 Web 客户端）。
 - 零依赖、零构建、无安装期脚本。
 
 ### 已知限制
 
 - 清单按浏览器来源保存。换浏览器或清掉站点数据后，工作区会显示为未关闭——会话本身从没被动过，所以什么都没丢。
-- 工作区关闭期间，它的会话只在侧边栏层面被当作已归档。内置的「只看归档」筛选可能列出它们，但那里的「取消归档」不影响本插件的清单，请用 **已关闭的工作区 → 恢复**。
+- 工作区关闭期间，它的会话只是从侧边栏的会话列表里移除。内置的「只看归档」筛选不受影响，「归档」页仍显示它们为未归档；这是让关闭/恢复保持瞬时且可逆的代价。
 - 不要和 `dsh-workspace-hide` 同时装：两者都包装同一个 `workspaces` 快照，会重复过滤。
 
 ### 卸载
 
 先恢复所有工作区（或清掉 `dsh-closed-workspaces.v1`）。移除插件会还原未被改动的侧边栏模型，仍标记为关闭的工作区会直接重新出现。
+
+### 开发
+
+浏览器半边是 `client.js` 里手写的 `__ModuleLoader__` 工厂；宿主半边（`index.js`）故意留空。不涉及任何打包工具。
+
+```sh
+node --check client.js
+node test/offline-check.mjs   # 56 项断言，桩化外壳
+node test/dsh-contract.mjs    # 用真实 DSH 包检查依赖的 API
+```
+
+离线测试桩化模块加载器、React 和 Cordis 上下文，跑真实的 `apply()`，覆盖关闭/恢复、设置开关和撤销路径。
+
+契约测试是另一类检查：它安装真实的 `@deepseek-ai/dsh` 包，断言插件依赖的每个 DSH 接口仍然存在——这是在用户之前发现 DSH 变更的手段。
+
+CI 在每次 push 时跑这两类测试，并每周对最新 DSH 发布跑一次契约检查。发布方式：推送 `v*` 标签。契约检查失败时该怎么做，见 [MAINTENANCE.md](MAINTENANCE.md)。

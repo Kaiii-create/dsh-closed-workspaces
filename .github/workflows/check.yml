@@ -16,3 +16,19 @@ jobs:
         run: node --check client.js && node --check index.js
       - name: Offline check
         run: node test/offline-check.mjs
+      - name: Manifest check
+        run: |
+          node -e "
+            const p = require('./package.json');
+            const fail = (m) => { console.error('manifest: ' + m); process.exit(1); };
+            if (!p.name) fail('missing name');
+            if (!p.version) fail('missing version');
+            if (!p.engines?.dsh) fail('missing engines.dsh');
+            if (!p.dsh?.bundle?.patch) fail('missing dsh.bundle.patch');
+            if (!p.dsh?.client) fail('missing dsh.client');
+            if (p.dsh.client.platform !== 'web') fail('dsh.client.platform must be web');
+            for (const file of ['index.js', 'client.js', p.dsh.bundle.patch]) {
+              if (!require('node:fs').existsSync(file)) fail('missing file: ' + file);
+            }
+            console.log('manifest ok: ' + p.name + '@' + p.version);
+          "
