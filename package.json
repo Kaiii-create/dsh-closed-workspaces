@@ -1,6 +1,6 @@
 {
   "name": "dsh-closed-workspaces",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Close a workspace from its right-click menu and restore it later from the sidebar footer or Settings. Display-layer only: nothing on disk is touched.",
   "type": "module",
   "main": "index.js",
