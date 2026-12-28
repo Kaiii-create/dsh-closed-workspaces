@@ -30,8 +30,8 @@ In the app: **Plugins → Add plugin**, enter `dsh-closed-workspaces`.
 
 ## Compatibility
 
-- DSH `>=0.2.2-0 <0.4.0-0`, segmented by minor (`>=0.2.2-0 <0.2.3-0 || >=0.2.3-0 <0.3.0-0 || >=0.3.0-0 <0.4.0-0`). The segmentation is deliberate: a semver range only matches prereleases of the same `major.minor.patch` as one of its comparators, so a plain `>=0.2.2-rc.1 <0.4.0` would reject every 0.2.3 and 0.3.0 prerelease.
-- Verified on DSH 0.2.2-rc.5, 0.3.0-rc.2 and 0.3.0-rc.4: the plugin row composes, the Web server starts, the entry appears in the boot graph, and its client bundle is served.
+- DSH `>=0.2.2-0 <0.5.0-0`, segmented by minor (`>=0.2.2-0 <0.2.3-0 || >=0.2.3-0 <0.3.0-0 || >=0.3.0-0 <0.4.0-0 || >=0.4.0-0 <0.5.0-0`). The segmentation is deliberate: a semver range only matches prereleases of the same `major.minor.patch` as one of its comparators, so a plain `>=0.2.2-rc.1 <0.5.0` would reject prereleases from later patch and minor versions.
+- Verified plugin composition, Web startup, boot-graph inclusion and client-bundle serving on DSH 0.2.2-rc.5, 0.3.0-rc.2 and 0.3.0-rc.4. The API contract check passes on 0.4.0-rc.1.
 - Web and Desktop (both use the same web client).
 - No dependencies, no build step, no install scripts.
 
@@ -60,7 +60,7 @@ The offline check stubs the module loader, React and a Cordis context, runs the 
 
 ```sh
 node test/dsh-contract.mjs              # latest DSH on npm
-node test/dsh-contract.mjs 0.3.0-rc.4   # one exact version
+node test/dsh-contract.mjs 0.4.0-rc.1    # one exact version
 ```
 
 CI runs both on every push, plus the contract check daily against the latest DSH release. Releases are published by pushing a `v*` tag. See [MAINTENANCE.md](MAINTENANCE.md) for what to do when the contract check fails.
@@ -99,8 +99,8 @@ dsh plugin --profile <profile> add dsh-closed-workspaces
 
 ### 兼容性
 
-- DSH `>=0.2.2-0 <0.4.0-0`，按小版本分段声明。分段是必要的：semver 只匹配与某个比较器相同 `major.minor.patch` 的预发布版本，写成 `>=0.2.2-rc.1 <0.4.0` 会拒绝所有 0.2.3 和 0.3.0 的预发布。
-- 已在 DSH 0.2.2-rc.5、0.3.0-rc.2 和 0.3.0-rc.4 上验证：插件行编入配置树、Web 服务启动、启动图包含该条目、客户端 bundle 可正常下载。
+- DSH `>=0.2.2-0 <0.5.0-0`，按小版本分段声明。分段是必要的：semver 只匹配与某个比较器相同 `major.minor.patch` 的预发布版本，写成 `>=0.2.2-rc.1 <0.5.0` 会拒绝后续补丁和小版本的预发布版。
+- 已在 DSH 0.2.2-rc.5、0.3.0-rc.2 和 0.3.0-rc.4 上验证插件加载流程（编入配置树、Web 服务启动、启动图包含该条目、客户端 bundle 可正常下载）；0.4.0-rc.1 的插件 API 契约检查通过。
 - Web 与桌面端（共用同一个 Web 客户端）。
 - 零依赖、零构建、无安装期脚本。
 

@@ -76,17 +76,17 @@ node test/dsh-contract.mjs 0.3.0-rc.2   # one exact version
 `engines.dsh` is segmented by minor on purpose:
 
 ```json
-">=0.2.2-0 <0.2.3-0 || >=0.2.3-0 <0.3.0-0 || >=0.3.0-0 <0.4.0-0"
+">=0.2.2-0 <0.2.3-0 || >=0.2.3-0 <0.3.0-0 || >=0.3.0-0 <0.4.0-0 || >=0.4.0-0 <0.5.0-0"
 ```
 
 A semver range only matches prereleases of the same `major.minor.patch` as one
-of its comparators. A plain `>=0.2.2-rc.1 <0.4.0` therefore rejects every 0.2.3
-and 0.3.0 prerelease — verified with `semver.satisfies`, not assumed.
+of its comparators. A plain `>=0.2.2-rc.1 <0.5.0` therefore rejects prereleases
+from later patch and minor versions — verified with `semver.satisfies`, not assumed.
 
-To support 0.4:
+To support a new minor line, check its first prerelease and add a matching segment. For 0.4, the contract check passed on `0.4.0-rc.1`, so the segment is now included.
 
-1. `node test/dsh-contract.mjs 0.4.0` — if it passes, the APIs survived.
-2. Add `|| >=0.4.0-0 <0.5.0-0` to `engines.dsh`.
+1. `node test/dsh-contract.mjs <version>` — if it passes, the APIs survived.
+2. Add the corresponding prerelease-aware segment to `engines.dsh`.
 3. Verify the range accepts the versions you intend (`semver.satisfies`), then
    publish.
 
