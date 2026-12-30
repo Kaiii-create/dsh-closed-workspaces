@@ -10,6 +10,7 @@ Tuck a workspace away when you are not working on it, and bring it back later. C
 - Its sessions go with it — they do **not** spill into the "Ungrouped" bucket, which is what happens when a workspace is removed with the built-in Delete action.
 - A **Closed workspaces** entry appears at the foot of the sidebar. It opens a page listing every closed workspace with its path, session count and close time.
 - **Restore** puts the workspace back with its sessions, order and title unchanged. Restoring several at once is undoable.
+- **Re-adding a closed folder** with DSH's normal "Add workspace" flow reopens it automatically with its existing sessions; a failed add keeps the closed entry.
 - The same list is also available in **Settings → Closed**, where a switch decides whether the sidebar entry is shown at all.
 
 ## What it never does
@@ -51,10 +52,10 @@ The browser half is a hand-written `__ModuleLoader__` factory in `client.js`; th
 
 ```sh
 node --check client.js
-node test/offline-check.mjs   # 56 assertions against a stubbed shell
+node test/offline-check.mjs   # 85 assertions against a stubbed shell
 ```
 
-The offline check stubs the module loader, React and a Cordis context, runs the real `apply()`, and exercises close/restore, the Settings switch, and the undo paths.
+The offline check stubs the module loader, React and a Cordis context, runs the real `apply()`, and exercises close/restore, re-adding closed folders, the Settings switch, and the undo paths.
 
 `test/dsh-contract.mjs` is a different kind of check: it installs a real `@deepseek-ai/dsh` release and asserts that every DSH surface the plugin touches still exists. That is what catches a DSH change before a user does.
 
@@ -81,6 +82,7 @@ MIT
 - 它名下的会话跟着一起收起，**不会掉进「未分组」**——用内置的「删除工作区」才会那样。
 - 侧边栏底部出现 **「已关闭的工作区」** 入口，点开是一个列表：标题、路径、会话数、关闭时间。
 - **恢复** 会把工作区原样放回去，会话、顺序、标题都不变；「全部恢复」可以撤销。
+- **重新添加已关闭的文件夹**时，DSH 原生添加流程会自动恢复它和原有会话；添加失败则保留关闭记录。
 - **设置 → 已关闭** 里有同一个列表，还有一个开关控制侧边栏底部入口是否显示。
 
 ### 不做什么
@@ -120,11 +122,11 @@ dsh plugin --profile <profile> add dsh-closed-workspaces
 
 ```sh
 node --check client.js
-node test/offline-check.mjs   # 56 项断言，桩化外壳
+node test/offline-check.mjs   # 85 项断言，桩化外壳
 node test/dsh-contract.mjs    # 用真实 DSH 包检查依赖的 API
 ```
 
-离线测试桩化模块加载器、React 和 Cordis 上下文，跑真实的 `apply()`，覆盖关闭/恢复、设置开关和撤销路径。
+离线测试桩化模块加载器、React 和 Cordis 上下文，跑真实的 `apply()`，覆盖关闭/恢复、重新添加已关闭目录、设置开关和撤销路径。
 
 契约测试是另一类检查：它安装真实的 `@deepseek-ai/dsh` 包，断言插件依赖的每个 DSH 接口仍然存在——这是在用户之前发现 DSH 变更的手段。
 

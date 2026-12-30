@@ -37,10 +37,10 @@ const requested = process.argv.slice(2).filter((arg) => !arg.startsWith('--'))
  */
 const CONTRACT = [
   {
-    surface: 'workspaces.list observable',
+    surface: 'workspaces.list and path-based restore',
     package: 'dsh-api-workspace-controller',
     file: 'lib/client.js',
-    needles: ['this.list=model', 'getSnapshot()', 'subscribe(listener)']
+    needles: ['this.list=model', 'getSnapshot()', 'subscribe(listener)', 'async create(input)']
   },
   {
     surface: 'WorkspaceSnapshot shape',
@@ -53,6 +53,12 @@ const CONTRACT = [
     package: 'dsh-client-ui-workspace',
     file: 'lib/client.js',
     needles: ['kind:`workspace`', 'workspaceMenuTarget']
+  },
+  {
+    surface: 'sidebar owner, list selectors and folder picker',
+    package: 'dsh-client-ui-workspace',
+    file: 'lib/client.js',
+    needles: ['sidebar.workspaces', 'sidebar.workspaces.session.row.action', 'useWorkspaces', 'useSessions', 'createWorkspace']
   },
   {
     surface: 'contextMenus service',
@@ -77,6 +83,12 @@ const CONTRACT = [
     package: 'dsh-client-ui-layout',
     file: 'lib/client.js',
     needles: ['selectPanel', 'panelInfo']
+  },
+  {
+    surface: 'sidebar entry lookup, renderer and late installation refresh',
+    package: 'dsh-client-ui-renderer',
+    file: 'lib/client.js',
+    needles: ['entries(', '.component', 'provideRoot(']
   },
   {
     surface: 'sessions.list observable',

@@ -1,27 +1,7 @@
 // dsh-closed-workspaces — browser half.
 //
-// A closed workspace leaves the sidebar and its Sessions stop spilling into
-// "Ungrouped". Restoring it puts everything back. Nothing on disk is touched:
-// this is a display-layer overlay on the `workspaces` service, so close and
-// restore are pure and instant.
-//
-// The sidebar groups Sessions by *visible* Workspace, so removing a Workspace
-// from `items` alone would turn its Sessions into stray rows under "Ungrouped".
-// We therefore also hand the Session list a snapshot without those Sessions:
-// `groupByWorkspace()` builds its stray set from `sessions.list.ids`, so an id
-// that is absent there can never surface as an "Ungrouped" row.
-//
-// We deliberately do NOT touch `archivedSessionIds`. That set is durable Host
-// state, and other plugins read it as "these Sessions are really archived" —
-// `@michengai/dsh-archive-manager` groups every id in it by looking the owner
-// up in `items`. A phantom id whose Workspace we hid would find no owner and
-// land in its own "Ungrouped" bucket, with an Unarchive button that does
-// nothing because the Host never archived it. Hiding through `sessions.list`
-// keeps that set honest.
-//
-// `getSnapshot()` must stay referentially stable — React runs
-// useSyncExternalStore on it — so the filtered view is memoized on
-// {raw snapshot identity, our version}.
+// The sidebar and navigation share the filtered Workspace and Session lists.
+// Re-adding a closed folder must unhide it before navigation looks up its id.
 window.__ModuleLoader__.load({
 	id: 'dsh-closed-workspaces',
 	factory: (require) => {
@@ -36,6 +16,7 @@ window.__ModuleLoader__.load({
 		const STORAGE_KEY = 'dsh-closed-workspaces.v1';
 		const PANEL_ID = 'closed-workspaces';
 		const ICON_KEY = 'closedWorkspaces.folder';
+		const ROOT_REVISION_PROP = 'dshClosedWorkspacesRevision';
 		const EMPTY = Object.freeze([]);
 
 		// ------------------------------------------------------------- locales
@@ -60,12 +41,15 @@ window.__ModuleLoader__.load({
 			'meta.sessions': '{n} 个会话',
 			'meta.closedAt': '关闭于 {time}',
 			'meta.missing': '已不在列表中',
-			'meta.missingHint': '这个工作区已经被删除或移出列表，只剩下这条记录。',
+			'meta.missingHint': '这个工作区当前不在列表中；路径仍有效时可以重新添加，否则可移除这条记录。',
 			'footer.label': '已关闭的工作区',
 			'footer.tip': '查看已关闭的工作区',
 			'toast.closed': '已收起「{name}」，会话与文件都没有删除',
 			'toast.restored': '已恢复「{name}」',
 			'toast.restoredAll': '已恢复 {n} 个工作区',
+			'toast.restorePartial': '已恢复 {n} 个工作区，{failed} 条记录未恢复并已保留',
+			'toast.restoreFailed': '未能恢复「{name}」，关闭记录已保留。{reason}',
+			'toast.notListed': 'DSH 的工作区列表尚未确认该目录，请刷新后重试。',
 			'toast.forgotten': '已移除「{name}」的关闭记录',
 			'toast.undoFailed': '撤销失败，请重试',
 			'toast.closedActive': '已收起「{name}」，会话与文件都没有删除；当前打开的对话不受影响',
@@ -93,12 +77,15 @@ window.__ModuleLoader__.load({
 			'meta.sessions': '{n} sessions',
 			'meta.closedAt': 'Closed {time}',
 			'meta.missing': 'No longer listed',
-			'meta.missingHint': 'This workspace was deleted or removed from the list; only this record is left.',
+			'meta.missingHint': 'This workspace is not in the list. Restore can add it again if its saved path still exists; otherwise you can forget this entry.',
 			'footer.label': 'Closed workspaces',
 			'footer.tip': 'View closed workspaces',
 			'toast.closed': 'Tucked away "{name}" — sessions and files are untouched',
 			'toast.restored': 'Restored "{name}"',
 			'toast.restoredAll': 'Restored {n} workspaces',
+			'toast.restorePartial': 'Restored {n} workspaces; {failed} entries could not be restored and were kept',
+			'toast.restoreFailed': 'Could not restore "{name}". The closed entry was kept. {reason}',
+			'toast.notListed': 'DSH has not confirmed this folder in its workspace list. Refresh and try again.',
 			'toast.forgotten': 'Forgot the closed entry for "{name}"',
 			'toast.undoFailed': 'Undo failed. Try again.',
 			'toast.closedActive': 'Tucked away "{name}" — sessions and files are untouched; the open conversation stays open',
@@ -112,6 +99,7 @@ window.__ModuleLoader__.load({
 			/** Whether the sidebar footer entry is shown; the Settings switch owns it. */
 			showFooter: true,
 			version: 0,
+			ctx: null,
 			model: null,
 			read: null,
 			readSubscribe: null,
@@ -126,7 +114,8 @@ window.__ModuleLoader__.load({
 			ownListeners: new Set(),
 			viewRaw: null,
 			viewVersion: -1,
-			viewCache: null
+			viewCache: null,
+			refreshRootBinding: null
 		};
 
 		function displayName(item, fallback) {
@@ -207,6 +196,10 @@ window.__ModuleLoader__.load({
 			return state.read === null ? null : state.read();
 		}
 
+		function sessionsRawSnapshot() {
+			return state.sessionsRead === null ? null : state.sessionsRead();
+		}
+
 		function closedWorkspaceIds() {
 			const ids = new Set();
 			for (const record of state.closed) ids.add(record.workspaceId);
@@ -220,6 +213,13 @@ window.__ModuleLoader__.load({
 				const list = Array.isArray(item?.sessionIds) ? item.sessionIds : record.sessionIds;
 				for (const id of list) ids.add(id);
 			}
+			// Never hide a session now owned by a visible workspace just because
+			// an old record still mentions it.
+			const hiddenWorkspaces = closedWorkspaceIds();
+			for (const row of raw?.items ?? EMPTY) {
+				if (hiddenWorkspaces.has(row.workspaceId)) continue;
+				for (const id of row.sessionIds ?? EMPTY) ids.delete(id);
+			}
 			return ids;
 		}
 
@@ -231,7 +231,6 @@ window.__ModuleLoader__.load({
 
 			const hidden = closedWorkspaceIds();
 			const items = raw.items.filter((row) => !hidden.has(row.workspaceId));
-			const extra = sessionsOfClosed(raw);
 
 			// `archivedSessionIds` and `pinnedSessionIds` stay exactly as the Host
 			// reports them: they are durable state that other plugins read as fact.
@@ -286,10 +285,6 @@ window.__ModuleLoader__.load({
 			return state.sessionsViewCache;
 		}
 
-		function sessionsRawSnapshot() {
-			return state.sessionsRead === null ? null : state.sessionsRead();
-		}
-
 		function bump() {
 			state.version += 1;
 			state.listCache = state.closed.slice();
@@ -304,6 +299,7 @@ window.__ModuleLoader__.load({
 			for (const listener of [...state.sessionsListeners]) {
 				try { listener(); } catch (error) { console.error('[closed-workspaces] sessions listener failed', error); }
 			}
+			state.refreshRootBinding?.();
 		}
 
 		function subscribeOwn(listener) {
@@ -330,8 +326,7 @@ window.__ModuleLoader__.load({
 		// ------------------------------------------------------------ mutations
 		function closeWorkspace(workspaceId, fallbackTitle) {
 			if (state.closed.some((record) => record.workspaceId === workspaceId)) return null;
-			const raw = rawSnapshot();
-			const item = raw?.items?.find((row) => row.workspaceId === workspaceId);
+			const item = getKnownWorkspaces().find((row) => row.workspaceId === workspaceId);
 			const record = {
 				workspaceId,
 				path: typeof item?.path === 'string' ? item.path : '',
@@ -354,13 +349,98 @@ window.__ModuleLoader__.load({
 			return record;
 		}
 
-		function restoreAll() {
-			if (state.closed.length === 0) return EMPTY;
-			const records = state.closed;
-			state.closed = [];
+		function getWorkspaceService() {
+			const ctx = state.ctx;
+			try { return ctx?.get?.('workspaces') ?? ctx?.workspaces; }
+			catch { return ctx?.workspaces; }
+		}
+
+		// Restore and Restore All own their confirmation, Undo and notifications.
+		// Mark just their requests, not other folders being added concurrently.
+		const restoreInputs = new WeakSet();
+
+		async function resolveWorkspaceForRecord(record) {
+			const known = getKnownWorkspaces();
+			const exact = known.find((row) => row.workspaceId === record.workspaceId);
+			if (exact !== undefined) return exact;
+			const path = typeof record.path === 'string' ? record.path : '';
+			const byPath = path === '' ? undefined : known.find((row) => row.path === path);
+			if (byPath !== undefined) return byPath;
+
+			// Older closed records can outlive their Workspace registration. Restore
+			// them through the public, idempotent path-based Workspace API instead of
+			// treating every absent id as a record that can only be forgotten.
+			const workspaces = getWorkspaceService();
+			if (path.trim() === '' || typeof workspaces?.create !== 'function') return null;
+			const input = { path };
+			restoreInputs.add(input);
+			const created = await workspaces.create(input);
+			return getKnownWorkspaces().find((row) => row.workspaceId === created?.workspaceId) ?? null;
+		}
+
+		function restoredRecord(record, workspace) {
+			return {
+				...record,
+				workspaceId: workspace.workspaceId,
+				path: typeof workspace.path === 'string' ? workspace.path : record.path,
+				title: typeof workspace.title === 'string' && workspace.title !== '' ? workspace.title : record.title,
+				sessionIds: Array.isArray(workspace.sessionIds) ? workspace.sessionIds.slice() : record.sessionIds
+			};
+		}
+
+		async function restoreRecord(record) {
+			const workspace = await resolveWorkspaceForRecord(record);
+			if (workspace === null || typeof workspace?.workspaceId !== 'string') return null;
+			const current = state.closed.find((row) => row.workspaceId === record.workspaceId);
+			if (current === undefined) return null;
+			const previousClosed = state.closed;
+			state.closed = state.closed.filter((row) => row.workspaceId !== record.workspaceId);
 			save();
 			bump();
-			return records;
+			if (!getViewSnapshot().items.some((row) => row.workspaceId === workspace.workspaceId)) {
+				state.closed = previousClosed;
+				save();
+				bump();
+				return null;
+			}
+			return restoredRecord(current, workspace);
+		}
+
+		async function restoreAll() {
+			if (state.closed.length === 0) return { records: EMPTY, failed: EMPTY };
+			const results = await Promise.all(state.closed.map(async (record) => {
+				try {
+					const workspace = await resolveWorkspaceForRecord(record);
+					return workspace !== null && typeof workspace?.workspaceId === 'string'
+						? { record, workspace }
+						: { record, workspace: null };
+				} catch (error) {
+					console.warn('[closed-workspaces] 恢复工作区失败：', error);
+					return { record, workspace: null };
+				}
+			}));
+			const succeeded = results.filter((result) => result.workspace !== null);
+			const failed = results.filter((result) => result.workspace === null).map((result) => result.record);
+			let confirmed = [];
+			if (succeeded.length > 0) {
+				const ids = new Set(succeeded.map((result) => result.record.workspaceId));
+				state.closed = state.closed.filter((record) => !ids.has(record.workspaceId));
+				save();
+				bump();
+				const visibleIds = new Set(getViewSnapshot().items.map((row) => row.workspaceId));
+				confirmed = succeeded.filter((result) => visibleIds.has(result.workspace.workspaceId));
+				const unconfirmed = succeeded.filter((result) => !visibleIds.has(result.workspace.workspaceId));
+				if (unconfirmed.length > 0) {
+					state.closed = [...unconfirmed.map((result) => result.record), ...state.closed];
+					save();
+					bump();
+					failed.push(...unconfirmed.map((result) => result.record));
+				}
+			}
+			return {
+				records: confirmed.map((result) => restoredRecord(result.record, result.workspace)),
+				failed
+			};
 		}
 
 		/** Put a whole batch back, keeping each record's original close time. */
@@ -423,6 +503,44 @@ window.__ModuleLoader__.load({
 		}
 
 		// -------------------------------------------------------- model overlay
+		function installReopenOnAdd(workspaces) {
+			const create = workspaces.create;
+			if (typeof create !== 'function') return null;
+			const ownCreate = Object.getOwnPropertyDescriptor(workspaces, 'create');
+			let active = true;
+
+			async function createAndReopen(...args) {
+				const created = await create.apply(this, args);
+				if (!active || state.closed.length === 0 || restoreInputs.has(args[0])) return created;
+
+				// The controller upserts before resolving. Only a confirmed row may
+				// clear a record; the picker's very next step reads both lists.
+				const known = getKnownWorkspaces();
+				const added = known.find((row) => row.workspaceId === created?.workspaceId);
+				if (!added || restoreWorkspace(added.workspaceId)) return created;
+
+				// A legacy path can receive a new id. Never unhide a different live id.
+				const legacy = state.closed.find((record) => record.path !== '' && record.path === added.path
+					&& !known.some((row) => row.workspaceId === record.workspaceId));
+				if (legacy) restoreWorkspace(legacy.workspaceId);
+				return created;
+			}
+
+			try {
+				workspaces.create = createAndReopen;
+			} catch (error) {
+				console.warn('[closed-workspaces] 无法在重新添加时恢复工作区：', error);
+				return null;
+			}
+			return () => {
+				active = false;
+				// Cordis may proxy each method read. Compare the stored function.
+				if (Object.getOwnPropertyDescriptor(workspaces, 'create')?.value !== createAndReopen) return;
+				if (ownCreate) Object.defineProperty(workspaces, 'create', ownCreate);
+				else delete workspaces.create;
+			};
+		}
+
 		function installModel(model) {
 			if (model === null || model === undefined) return null;
 			const originalGetSnapshot = model.getSnapshot;
@@ -862,6 +980,7 @@ window.__ModuleLoader__.load({
 			const known = props.known;
 			const [hover, setHover] = React.useState(false);
 			const present = known.some((row) => row.workspaceId === record.workspaceId);
+			const canRecreate = !present && record.path !== '' && typeof getWorkspaceService()?.create === 'function';
 			const live = present ? known.find((row) => row.workspaceId === record.workspaceId) : undefined;
 			const name = present ? displayName(live, record.title) : record.title || record.path || record.workspaceId;
 			const sessionCount = Array.isArray(live?.sessionIds) ? live.sessionIds.length : record.sessionIds.length;
@@ -881,8 +1000,8 @@ window.__ModuleLoader__.load({
 				h('div', { style: S.rowMeta },
 					h('div', { style: S.rowTitleLine },
 						h('span', { style: S.rowName, title: name }, name),
-						// The "missing" explanation leads the row instead of being
-						// the first thing an ellipsis eats: it is why Restore is gone.
+						// Keep the missing explanation visible; older rows can still be
+						// restored by their saved path when the registration is absent.
 						present ? null : h('span', { style: S.chip, title: t('meta.missingHint') }, t('meta.missing'))
 					),
 					h('div', {
@@ -893,9 +1012,12 @@ window.__ModuleLoader__.load({
 					}, subtitleParts.join(' · '))
 				),
 				h('div', { style: S.rowActions },
-					present
+					present || canRecreate
 						? h(ActionButton, { variant: 'outline', onClick: () => props.onRestore(record) }, t('action.restore'))
-						: h(ActionButton, { variant: 'outline', tone: 'danger', onClick: () => props.onForget(record) }, t('action.forget'))
+						: null,
+					!present
+						? h(ActionButton, { variant: 'outline', tone: 'danger', onClick: () => props.onForget(record) }, t('action.forget'))
+						: null
 				)
 			);
 		}
@@ -914,9 +1036,17 @@ window.__ModuleLoader__.load({
 			const t = props.t;
 			const notify = useNotify();
 
-			const onRestore = (record) => {
-				const restored = restoreWorkspace(record.workspaceId);
-				if (restored === null) return;
+			const onRestore = async (record) => {
+				let restored;
+				try {
+					restored = await restoreRecord(record);
+				} catch (error) {
+					console.warn('[closed-workspaces] 恢复工作区失败：', error);
+				}
+				if (restored === null || restored === undefined) {
+					notify(t('toast.restoreFailed', { name: record.title || record.workspaceId, reason: '' }), false);
+					return;
+				}
 				notify(t('toast.restored', { name: restored.title || restored.workspaceId }), true, {
 					label: t('action.undo'),
 					run: () => { closeWorkspace(restored.workspaceId, restored.title); },
@@ -962,12 +1092,15 @@ window.__ModuleLoader__.load({
 				items.length > 1
 					? h(ActionButton, {
 						variant: 'outline',
-						onClick: () => {
-							const records = restoreAll();
-							if (records.length === 0) return;
-							notify(t('toast.restoredAll', { n: records.length }), true, {
+						onClick: async () => {
+							const result = await restoreAll();
+							if (result.records.length === 0 && result.failed.length === 0) return;
+							const text = result.failed.length === 0
+								? t('toast.restoredAll', { n: result.records.length })
+								: t('toast.restorePartial', { n: result.records.length, failed: result.failed.length });
+							notify(text, result.failed.length === 0, result.records.length === 0 ? undefined : {
 								label: t('action.undo'),
-								run: () => { adoptMany(records); },
+								run: () => { adoptMany(result.records); },
 								failureLabel: t('toast.undoFailed')
 							});
 						}
@@ -1039,12 +1172,15 @@ window.__ModuleLoader__.load({
 					items.length > 1
 						? h(ActionButton, {
 							variant: 'outline',
-							onClick: () => {
-								const records = restoreAll();
-								if (records.length === 0) return;
-								notify(t('toast.restoredAll', { n: records.length }), true, {
+							onClick: async () => {
+								const result = await restoreAll();
+								if (result.records.length === 0 && result.failed.length === 0) return;
+								const text = result.failed.length === 0
+									? t('toast.restoredAll', { n: result.records.length })
+									: t('toast.restorePartial', { n: result.records.length, failed: result.failed.length });
+								notify(text, result.failed.length === 0, result.records.length === 0 ? undefined : {
 									label: t('action.undo'),
-									run: () => { adoptMany(records); },
+									run: () => { adoptMany(result.records); },
 									failureLabel: t('toast.undoFailed')
 								});
 							}
@@ -1130,6 +1266,7 @@ window.__ModuleLoader__.load({
 
 		function apply(ctx) {
 			state.ctx = ctx;
+			state.version = 0;
 			const stored = load();
 			state.closed = stored.closed;
 			state.showFooter = stored.showFooter;
@@ -1137,13 +1274,37 @@ window.__ModuleLoader__.load({
 
 			const t = () => ctx.locale.bind(NS);
 			const disposers = [];
+			let rootBindingDispose = null;
+			// The sidebar may have subscribed before this plugin was installed. A
+			// root-prop revision republishes the public root binding so its consumers
+			// reread the wrapped snapshot without private model invalidation APIs.
+			const rebindRoot = () => {
+				if (typeof ctx.slots?.provideRoot !== 'function') return;
+				try {
+					rootBindingDispose?.();
+					rootBindingDispose = ctx.slots.provideRoot({
+						props: { [ROOT_REVISION_PROP]: state.version }
+					});
+				} catch (error) {
+					rootBindingDispose = null;
+					console.warn('[closed-workspaces] 刷新侧边栏失败：', error);
+				}
+			};
+			state.refreshRootBinding = rebindRoot;
+			disposers.push(() => {
+				if (state.refreshRootBinding === rebindRoot) state.refreshRootBinding = null;
+				const dispose = rootBindingDispose;
+				rootBindingDispose = null;
+				dispose?.();
+			});
 
-			const model = ctx.get('workspaces')?.list;
+			const workspaces = getWorkspaceService();
+			const model = workspaces?.list;
 			if (model === null || model === undefined) {
 				console.warn('[closed-workspaces] 未找到 workspaces.list，侧边栏收起功能未启用');
 			} else {
 				const disposeModel = installModel(model);
-				if (disposeModel !== null) disposers.push(disposeModel);
+				if (disposeModel !== null) disposers.push(disposeModel, installReopenOnAdd(workspaces));
 			}
 
 			// The Session list is what actually keeps a closed Workspace's rows out
@@ -1155,6 +1316,7 @@ window.__ModuleLoader__.load({
 				const disposeSessions = installSessionsModel(sessionsModel);
 				if (disposeSessions !== null) disposers.push(disposeSessions);
 			}
+			rebindRoot();
 
 			disposers.push(ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'closed-workspaces: dictionaries'));
 

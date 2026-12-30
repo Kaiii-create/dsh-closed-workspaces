@@ -104,10 +104,50 @@ const registrations = []
 const menuContributions = []
 const notices = []
 const localeDicts = new Map()
+const rootBindingListeners = new Set()
+const rootContributions = new Set()
+let rootBindingUpdates = 0
+const recreatedWorkspacePaths = []
+let nextWorkspaceId = 0
 
+function notifyRootBinding() {
+  rootBindingUpdates += 1
+  for (const listener of [...rootBindingListeners]) listener()
+}
+
+class WorkspaceController {
+  list = model
+
+  async create({ path }) {
+    recreatedWorkspacePaths.push(path)
+    if (path === '/work/not-found') throw new Error('workspace path not found')
+    if (path === '/work/not-indexed') {
+      return { workspaceId: 'not-indexed-created', path, title: 'not-indexed', sessionIds: [] }
+    }
+    const existing = this.list.items.find((row) => row.path === path)
+    if (existing !== undefined) return existing
+    const workspace = {
+      workspaceId: `restored-${++nextWorkspaceId}`,
+      path,
+      title: path.split(/[\\/]+/).filter(Boolean).at(-1) ?? path,
+      sessionIds: []
+    }
+    model.items = [...model.items, workspace]
+    model.emit()
+    return workspace
+  }
+}
+
+const workspacesService = new WorkspaceController()
 const ctx = {
   get(name) {
-    if (name === 'workspaces') return { list: model }
+    // Cordis exposes the same controller through different method proxies.
+    if (name === 'workspaces') return new Proxy(workspacesService, {
+      get(target, key) {
+        const value = target[key]
+        return typeof value === 'function' ? new Proxy(value, {}) : value
+      }
+    })
     if (name === 'sessions') return { list: sessionsModel }
     return undefined
   },
@@ -133,6 +173,13 @@ const ctx = {
     notify(text, success, action) { notices.push({ text, success, action }) }
   },
   slots: {
+    provideRoot(contribution) {
+      rootContributions.add(contribution)
+      notifyRootBinding()
+      return () => {
+        if (rootContributions.delete(contribution)) notifyRootBinding()
+      }
+    },
     inject(key, callback) { registrations.push({ key, ...callback() }); return () => {} },
     register(options, component) {
       const entry = { key: options.name, options, component }
@@ -143,8 +190,27 @@ const ctx = {
   layout: { selectPanel() {}, panelInfo: { getSnapshot: () => ({ activePanelId: null }) } }
 }
 
-loaded.apply(ctx)
+// The sidebar's root provider and workspaces subscription can predate a
+// dynamically installed Client plugin. Rebinding root data must make it read
+// the wrapped snapshot even though its original model callback is unreachable.
+let sidebarSnapshot = model.getSnapshot()
+let sidebarRootRenders = 0
+let preexistingWorkspaceNotifications = 0
+const sidebarRootListener = () => {
+  sidebarRootRenders += 1
+  sidebarSnapshot = model.getSnapshot()
+}
+rootBindingListeners.add(sidebarRootListener)
+const sidebarModelUnsubscribe = model.subscribe(() => {
+  preexistingWorkspaceNotifications += 1
+  sidebarSnapshot = model.getSnapshot()
+})
+const originalWorkspacesSnapshot = model.getSnapshot
+const originalSessionsSnapshot = sessionsModel.getSnapshot
+const picker = ctx.get('workspaces') // The sidebar can load before the plugin.
+const restore = loaded.apply(ctx)
 ok(model.getSnapshot !== Object.getPrototypeOf(model).getSnapshot, 'model getSnapshot is wrapped')
+ok(rootBindingUpdates > 0 && rootContributions.size === 1, 'publishes one root binding revision after wrapping the models')
 
 // ------------------------------------------------------- close and restore
 const workspaceMenu = menuContributions.find((entry) => entry.target === 'workspace')
@@ -161,6 +227,11 @@ actions[0].run()
 const closed = model.getSnapshot()
 ok(closed.items.length === 1, 'closed workspace leaves the sidebar list')
 ok(closed.items[0].workspaceId === 'w2', 'the other workspace stays')
+ok(preexistingWorkspaceNotifications === 0, 'pre-plugin workspace subscribers are not in the wrapper listener set')
+ok(sidebarRootRenders > 1 && sidebarSnapshot.items.length === 1 && sidebarSnapshot.items[0].workspaceId === 'w2',
+  'root binding refresh makes a pre-plugin sidebar subscription read the filtered snapshot immediately')
+ok([...rootContributions][0]?.props?.dshClosedWorkspacesRevision === 1,
+  'root binding revision tracks the close mutation')
 
 // The whole point of the fix: durable Host state stays untouched, and the rows
 // are removed from the Session list instead — which is what groupByWorkspace()
@@ -228,10 +299,11 @@ ok(restoreActions.length === 1, 'the page lists one Restore action for the close
 
 const restoreButton = findAll(restoreActions[0].type(restoreActions[0].props), (node) => node.type === 'button')[0]
 ok(restoreButton.type === 'button', 'the Restore action renders a button')
-restoreButton.props.onClick()
+await restoreButton.props.onClick()
 
 const afterRestore = model.getSnapshot()
 ok(afterRestore.items.length === 2, 'Restore puts the workspace back in the sidebar list')
+ok(sidebarSnapshot.items.length === 2, 'root binding refresh makes the restored workspace visible immediately')
 ok(!afterRestore.archivedSessionIds.includes('s1'), 'Restore drops the display-only archive ids')
 ok(JSON.parse(store.get('dsh-closed-workspaces.v1')).closed.length === 0, 'Restore clears the persisted list')
 ok(notices.at(-1).text.includes('alpha'), 'Restore shows a toast naming the workspace')
@@ -298,20 +370,15 @@ ok(findAll(sectionAgain, (node) => node.children?.[0] === '恢复').length >= 1,
 
 // --------------------------------------------------- restore all is undoable
 const pageAgain = PageComponent({ t: ctx.locale.bind('closedWorkspaces') })
-const restoreAllButton = findAll(pageAgain, (node) => node.type === 'button' && node.children?.[0] === '全部恢复')[0]
+const restoreAllButton = findAll(pageAgain, (node) => typeof node.type === 'function' && node.children?.[0] === '全部恢复')[0]
 if (restoreAllButton !== undefined) {
-  restoreAllButton.props.onClick()
+  await restoreAllButton.props.onClick()
   ok(model.getSnapshot().items.length === 2, 'Restore all puts every workspace back')
   const undoAll = notices.at(-1).action
   ok(undoAll !== undefined, 'Restore all offers Undo')
   undoAll.run()
   ok(JSON.parse(store.get('dsh-closed-workspaces.v1')).closed.length >= 1, 'Undo brings the closed list back')
 }
-
-// Forget path: a record whose workspace no longer exists offers Forget, not Restore.
-const stale = JSON.parse(store.get('dsh-closed-workspaces.v1'))
-stale.closed.push({ workspaceId: 'gone', path: '/work/gone', title: 'gone', closedAt: Date.now(), sessionIds: [] })
-store.set('dsh-closed-workspaces.v1', JSON.stringify(stale))
 
 // ------------------------------- archive-manager's grouping stays honest
 // `@michengai/dsh-archive-manager` groups every id in `archivedSessionIds` by
@@ -337,15 +404,111 @@ undoBeta.run()
 ok(sessionsModel.getSnapshot().ids.includes('s3') === true, 'undo restores s3 to the Session list')
 ok(model.getSnapshot().items.some((row) => row.workspaceId === 'w2'), 'undo restores the workspace row')
 
+// DSH's picker starts navigation in the first continuation after create().
+function closedRecords() {
+  const saved = JSON.parse(store.get('dsh-closed-workspaces.v1'))
+  return Array.isArray(saved) ? saved : saved.closed
+}
+const previousClosed = closedRecords()
+await picker.create({ path: '/work/beta' })
+const fresh = await picker.create({ path: '/work/new' })
+ok(picker.list.getSnapshot().items.includes(fresh), 'a new workspace is added normally')
+assert.deepEqual(closedRecords(), previousClosed, 'adding a new or already open folder leaves closed entries alone')
+closeBeta[0].run()
+await picker.create({ path: '/work/alpha' }).then((workspace) => {
+  ok(picker.list.getSnapshot().items.includes(workspace), 'navigation can find the re-added workspace immediately')
+  ok(workspace === before.items[0] && sessionsModel.getSnapshot().byId.s1 && sessionsModel.getSnapshot().ids.includes('s2'),
+    're-adding reuses the workspace and exposes its sessions before navigation')
+  ok(sidebarSnapshot.items.includes(workspace), 'the existing sidebar refreshes on re-add without a Host event')
+})
+ok(closedRecords().length === 1 && closedRecords()[0].workspaceId === 'w2' && !sessionsModel.getSnapshot().ids.includes('s3'),
+  'only the re-added workspace leaves the closed list')
+
 // ------------------------------------------------ dispose restores the models
-const pristineWorkspaces = model.getSnapshot
-const pristineSessions = sessionsModel.getSnapshot
-const restore = loaded.apply(ctx)
 ok(typeof restore === 'function', 'apply returns a disposer')
+const pendingAdd = picker.create({ path: '/work/beta' })
 restore()
-ok(model.getSnapshot !== pristineWorkspaces || model.getSnapshot() !== undefined,
-  'workspaces model still readable after dispose')
-ok(sessionsModel.getSnapshot !== pristineSessions || sessionsModel.getSnapshot() !== undefined,
-  'sessions model still readable after dispose')
+await pendingAdd
+ok(closedRecords()[0]?.workspaceId === 'w2', 'a late response after disposal cannot change closed records')
+ok(!Object.hasOwn(workspacesService, 'create'), 'dispose exposes the original prototype method through Cordis')
+ok(model.getSnapshot === originalWorkspacesSnapshot, 'dispose restores the original workspace snapshot reader')
+ok(sessionsModel.getSnapshot === originalSessionsSnapshot, 'dispose restores the original session snapshot reader')
+ok(rootContributions.size === 0, 'dispose removes the root binding revision')
+rootBindingListeners.delete(sidebarRootListener)
+sidebarModelUnsubscribe()
+
+// -------------------------- legacy record path-based recovery
+store.set('dsh-closed-workspaces.v1', JSON.stringify({
+  version: 2,
+  showFooter: true,
+  closed: [
+    { workspaceId: 'legacy', path: '/work/legacy', title: 'legacy', closedAt: 1, sessionIds: [] },
+    { workspaceId: 'missing', path: '/work/not-found', title: 'missing', closedAt: 2, sessionIds: [] }
+  ]
+}))
+const restoreLegacy = loaded.apply(ctx)
+const legacyPage = registrations.filter((entry) => entry.key === 'main' && entry.options?.key === 'closed-workspaces').at(-1)
+ok(legacyPage !== undefined, 're-applies against persisted legacy records')
+const legacyTree = legacyPage.component({ t: ctx.locale.bind('closedWorkspaces') })
+const restoreAllLegacy = findAll(legacyTree, (node) => typeof node.type === 'function' && node.children?.[0] === '全部恢复')[0]
+ok(restoreAllLegacy !== undefined, 'legacy records remain eligible for Restore all')
+await restoreAllLegacy.props.onClick()
+ok(recreatedWorkspacePaths.includes('/work/legacy'), 'missing legacy workspace is re-registered by its saved path')
+ok(model.getSnapshot().items.some((row) => row.path === '/work/legacy'), 'path-based Restore makes the old workspace visible again')
+const afterPartialRestore = JSON.parse(store.get('dsh-closed-workspaces.v1')).closed
+ok(afterPartialRestore.length === 1 && afterPartialRestore[0].workspaceId === 'missing', 'failed legacy restore keeps its record')
+ok(notices.at(-1).success === false && notices.at(-1).text.includes('1 条记录'), 'partial Restore all reports retained failures')
+
+const remainingTree = legacyPage.component({ t: ctx.locale.bind('closedWorkspaces') })
+const failedRestoreButton = findAll(remainingTree, (node) => typeof node.type === 'function' && node.children?.[0] === '恢复')[0]
+const forgetButton = findAll(remainingTree, (node) => typeof node.type === 'function' && node.children?.[0] === '移除记录')[0]
+ok(failedRestoreButton !== undefined && forgetButton !== undefined, 'a missing legacy record offers Restore and Forget separately')
+await failedRestoreButton.props.onClick()
+ok(JSON.parse(store.get('dsh-closed-workspaces.v1')).closed.length === 1, 'failed single Restore does not drop the legacy record')
+forgetButton.props.onClick()
+ok(JSON.parse(store.get('dsh-closed-workspaces.v1')).closed.length === 0, 'Forget still removes a record when the saved path is unavailable')
+restoreLegacy()
+
+// A command response without a matching Client list entry is not a successful
+// restore: keep the closed record instead of reporting a false success.
+store.set('dsh-closed-workspaces.v1', JSON.stringify({
+  version: 2,
+  showFooter: true,
+  closed: [
+    { workspaceId: 'not-indexed', path: '/work/not-indexed', title: 'not-indexed', closedAt: 3, sessionIds: [] }
+  ]
+}))
+const restoreUnconfirmed = loaded.apply(ctx)
+const unconfirmedPage = registrations.filter((entry) => entry.key === 'main' && entry.options?.key === 'closed-workspaces').at(-1)
+const unconfirmedTree = unconfirmedPage.component({ t: ctx.locale.bind('closedWorkspaces') })
+const unconfirmedRestore = findAll(unconfirmedTree, (node) => typeof node.type === 'function' && node.children?.[0] === '恢复')[0]
+await unconfirmedRestore.props.onClick()
+ok(JSON.parse(store.get('dsh-closed-workspaces.v1')).closed.length === 1, 'unconfirmed create response keeps the original closed record')
+ok(!model.getSnapshot().items.some((row) => row.path === '/work/not-indexed'), 'unconfirmed create response is not mistaken for a visible workspace')
+ok(notices.at(-1).success === false, 'unconfirmed create response reports failure rather than success')
+restoreUnconfirmed()
+
+// Re-registering an old path can return a new ID. Explicit Restore still owns
+// its notification and Undo, while the normal picker silently reopens it.
+store.set('dsh-closed-workspaces.v1', JSON.stringify([
+  { workspaceId: 'old-id', path: '/work/old' },
+  { workspaceId: 'explicit', path: '/work/explicit' },
+  { workspaceId: 'missing', path: '/work/not-found' },
+  { workspaceId: 'not-indexed-created', path: '/work/not-indexed' }
+]))
+const disposeReadd = loaded.apply(ctx)
+await assert.rejects(picker.create({ path: '/work/not-found' }), /workspace path not found/)
+await picker.create({ path: '/work/not-indexed' })
+ok(closedRecords().length === 4, 'failed or unconfirmed picker requests keep the saved records')
+const oldWorkspace = await picker.create({ path: '/work/old' })
+ok(oldWorkspace.workspaceId !== 'old-id' && !closedRecords().some((row) => row.workspaceId === 'old-id'),
+  'a confirmed re-registration clears the stale record for the same path')
+const explicitTree = PageComponent({ t: ctx.locale.bind('closedWorkspaces') })
+const explicit = findAll(explicitTree, (node) => typeof node.type === 'function' && node.children?.[0] === '恢复')[0]
+await explicit.props.onClick()
+ok(notices.at(-1).success && notices.at(-1).text.includes('explicit'), 'single legacy Restore still reports success')
+notices.at(-1).action.run()
+ok(!model.getSnapshot().items.some((row) => row.path === '/work/explicit'), 'Undo hides the newly registered ID')
+disposeReadd()
 
 console.log(`offline-check: ${checks} checks passed`)
